@@ -423,6 +423,15 @@ export function useAiSession(options = {}) {
             if (event.payload.error) {
                 state.error = event.payload.error;
             }
+            if (typeof event.payload.iteration_count === 'number') {
+                state.iterationCount = event.payload.iteration_count;
+            }
+            if (typeof event.payload.total_input_tokens === 'number') {
+                state.inputTokens = event.payload.total_input_tokens;
+            }
+            if (typeof event.payload.total_output_tokens === 'number') {
+                state.outputTokens = event.payload.total_output_tokens;
+            }
             if (typeof event.payload.last_input_tokens === 'number') {
                 state.lastInputTokens = event.payload.last_input_tokens;
             }
@@ -431,6 +440,30 @@ export function useAiSession(options = {}) {
             }
             if (typeof event.payload.total_cost === 'number') {
                 state.totalCost = event.payload.total_cost;
+            }
+            if (event.payload.turn_usage) {
+                state.turnUsage = event.payload.turn_usage;
+            }
+            if (event.payload.view_context !== undefined) {
+                state.viewContext = event.payload.view_context || null;
+            }
+            if (typeof event.payload.override_approval_mode === 'boolean') {
+                state.approvalMode = event.payload.override_approval_mode;
+            }
+            if (event.payload.effective_approval_mode) {
+                state.effectiveApprovalMode = event.payload.effective_approval_mode;
+            }
+            if (typeof event.payload.override_reasoning_effort === 'boolean') {
+                state.reasoningEffort = event.payload.override_reasoning_effort;
+            }
+            if (typeof event.payload.effective_reasoning_effort === 'boolean') {
+                state.effectiveReasoningEffort = event.payload.effective_reasoning_effort;
+            }
+            if (Array.isArray(event.payload.reasoning_effort_options)) {
+                state.reasoningEffortOptions = event.payload.reasoning_effort_options;
+            }
+            if (typeof event.payload.agent_reasoning_effort === 'boolean') {
+                state.agentReasoningEffort = event.payload.agent_reasoning_effort;
             }
         } else if (event.type === 'rename') {
             if (event.payload && event.payload.name) {
