@@ -245,7 +245,16 @@ export function useAiSession(options = {}) {
     useRunWatch(
         () => state.sessionId,
         () => state.status === 'running' || state.status === 'compacting',
-        () => load(state.sessionId),
+        (snapshot, sessionId) => {
+            if (state.sessionId === sessionId) {
+                applySnapshot(snapshot);
+            }
+        },
+        (error) =>
+            notification.add(
+                _t('Failed to refresh session updates: %s', formatError(error)),
+                { type: 'warning' },
+            ),
     );
     useOpenSession(() => (state.readonly ? null : state.sessionId));
     function clearStreamIdleTimer() {

@@ -8,8 +8,6 @@ const followers = makeRefCount();
 
 const RUN_CHECK_MS = 10000;
 
-const RUNNING = ['running', 'compacting'];
-
 /**
  * Name the bus channel a session publishes its transcript on.
  * @param {number} sessionId the session to listen to
@@ -52,30 +50,67 @@ export function useSessionChannel(getSessionId) {
 }
 
 /**
- * Catch the end of a run the bus did not announce.
+ * Refresh a running session if the bus missed updates.
  *
- * While the component waits on a run, the session's state is read every few
- * seconds; `onEnd` runs once the run is over.
+ * While the component waits on a run, a full snapshot is fetched every few
+ * seconds so persisted events and state can catch up with the bus.
  * @param {function(): (number|null)} getSessionId reads the displayed session
  * @param {function(): boolean} isRunning whether the component waits on a run
- * @param {function(): void} onEnd catches the component up with the session
+ * @param {function(object, number): void} onSnapshot applies the refreshed snapshot
+ * @param {function(Error): void} onError reports a failed refresh
  */
-export function useRunWatch(getSessionId, isRunning, onEnd) {
+export function useRunWatch(getSessionId, isRunning, onSnapshot, onError) {
     const orm = useService('orm');
     useEffect(
         (sessionId, running) => {
             if (!sessionId || !running) {
                 return;
             }
+            let inFlight = false;
+            let reportedError = false;
+            let cancelled = false;
             const timer = setInterval(async () => {
-                const [values] = await orm.silent
-                    .read('muk_ai.session', [sessionId], ['state'])
-                    .catch(() => [{ state: RUNNING[0] }]);
-                if (isRunning() && !RUNNING.includes(values?.state)) {
-                    onEnd();
+                if (
+                    cancelled ||
+                    inFlight ||
+                    getSessionId() !== sessionId ||
+                    !isRunning()
+                ) {
+                    return;
+                }
+                inFlight = true;
+                let snapshot;
+                try {
+                    snapshot = await orm.call('muk_ai.session', 'get_snapshot', [
+                        sessionId,
+                    ]);
+                    reportedError = false;
+                } catch (error) {
+                    if (
+                        !cancelled &&
+                        !reportedError &&
+                        getSessionId() === sessionId &&
+                        isRunning()
+                    ) {
+                        reportedError = true;
+                        onError(error);
+                    }
+                    return;
+                } finally {
+                    inFlight = false;
+                }
+                if (
+                    !cancelled &&
+                    getSessionId() === sessionId &&
+                    isRunning()
+                ) {
+                    onSnapshot(snapshot, sessionId);
                 }
             }, RUN_CHECK_MS);
-            return () => clearInterval(timer);
+            return () => {
+                cancelled = true;
+                clearInterval(timer);
+            };
         },
         () => [getSessionId(), isRunning()],
     );

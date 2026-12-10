@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from '@odoo/hoot';
-import { advanceTime } from '@odoo/hoot-mock';
+import { advanceTime, animationFrame, Deferred } from '@odoo/hoot-mock';
 import { Component, xml } from '@odoo/owl';
 import {
     mockService,
@@ -93,7 +93,11 @@ function makeBusMock() {
     };
 }
 
-async function mountSession(record = SESSION_RECORD) {
+async function mountSession(
+    record = SESSION_RECORD,
+    getSnapshot = () => snapshotFor(record),
+    getRecord = () => record,
+) {
     let session;
     class Harness extends Component {
         static props = {};
@@ -102,8 +106,8 @@ async function mountSession(record = SESSION_RECORD) {
             session = useAiSession({});
         }
     }
-    onRpc('muk_ai.session', 'read', () => [record]);
-    onRpc('muk_ai.session', 'get_snapshot', () => snapshotFor(record));
+    onRpc('muk_ai.session', 'read', ({ args }) => [getRecord(args[0][0])]);
+    onRpc('muk_ai.session', 'get_snapshot', getSnapshot);
     mockService('notification', { add: () => {} });
     await mountWithCleanup(Harness, { props: {} });
     await session.load(7);
@@ -297,13 +301,86 @@ test('an unknown bus event type reaches its registered handler', async () => {
     expect(session.state.events).toHaveLength(3);
 });
 
-test('a running chat catches up with an end the bus never announced', async () => {
+test('a running chat refreshes persisted updates and catches an unannounced end', async () => {
     makeBusMock();
     const record = { ...SESSION_RECORD };
-    const session = await mountSession(record);
+    let snapshotCalls = 0;
+    const session = await mountSession(record, () => {
+        snapshotCalls++;
+        return snapshotFor(record, {
+            total_input_tokens: record.total_input_tokens,
+            iteration_count: record.iteration_count,
+        });
+    });
+
+    record.events = [
+        ...record.events,
+        { event_id: 23, kind: 'text', content: 'recovered from snapshot' },
+    ];
+    record.total_input_tokens = 42;
+    record.iteration_count = 2;
     await advanceTime(10000);
     expect(session.state.status).toBe('running');
+    expect(session.state.events.at(-1).content).toBe('recovered from snapshot');
+    expect(session.state.inputTokens).toBe(42);
+    expect(session.state.iterationCount).toBe(2);
+
     record.state = 'done';
     await advanceTime(10000);
     expect(session.state.status).toBe('done');
+    expect(snapshotCalls).toBe(3);
+    await advanceTime(10000);
+    expect(snapshotCalls).toBe(3);
+});
+
+test('a running chat does not start another refresh while one is in flight', async () => {
+    makeBusMock();
+    const record = { ...SESSION_RECORD };
+    const pendingSnapshot = new Deferred();
+    let snapshotCalls = 0;
+    await mountSession(record, () => {
+        snapshotCalls++;
+        return snapshotCalls === 1 ? snapshotFor(record) : pendingSnapshot;
+    });
+
+    await advanceTime(10000);
+    await advanceTime(20000);
+    expect(snapshotCalls).toBe(2);
+
+    pendingSnapshot.resolve(snapshotFor(record));
+    await Promise.resolve();
+    await advanceTime(10000);
+    expect(snapshotCalls).toBe(3);
+});
+
+test('a late refresh cannot overwrite the session after switching chats', async () => {
+    makeBusMock();
+    const first = { ...SESSION_RECORD };
+    const second = { ...SESSION_RECORD, id: 8, name: 'Second session' };
+    const pendingSnapshot = new Deferred();
+    let firstSnapshotCalls = 0;
+    const session = await mountSession(
+        first,
+        ({ args }) => {
+            if (args[0] === 8) {
+                return snapshotFor(second);
+            }
+            firstSnapshotCalls++;
+            return firstSnapshotCalls === 1
+                ? snapshotFor(first)
+                : pendingSnapshot;
+        },
+        (id) => (id === 8 ? second : first),
+    );
+
+    await advanceTime(10000);
+    await session.load(8);
+    await animationFrame();
+    pendingSnapshot.resolve(snapshotFor(first, { state: 'error' }));
+    await Promise.resolve();
+    await animationFrame();
+
+    expect(session.state.sessionId).toBe(8);
+    expect(session.state.name).toBe('Second session');
+    expect(session.state.status).toBe('running');
 });
